@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Relic Tavern 3D — Tripothon S1.5</title>
+<style>body{margin:0;background:#14100c;color:#f3e9d2;font-family:system-ui,sans-serif;overflow:hidden}
+#hud{position:fixed;top:12px;left:12px;background:rgba(20,14,8,.75);padding:10px 14px;border-radius:10px;font-size:15px}
+#hud b{font-size:18px} #err{color:#ff9c9c}</style>
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/addons/":"./vendor/three/addons/"}}</script>
+</head><body>
+<div id="hud"><b>Relic Tavern 3D</b><br>Collect 36 relics (max 3 carried), deliver to the altar (stay 3s to channel; wraiths cannot enter the altar sanctuary), dodge wraiths — they steal carried relics. WASD / arrows · Shift sprint · 7 minutes.<br><span id="stat">Loading Tripo assets…</span><div id="err"></div></div>
+<div id="start" style="position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(10,6,3,.72);z-index:5"><div style="text-align:center;max-width:520px;padding:24px"><h1>Relic Tavern</h1><p>Deliver 36 Tripo-generated relic amulets to the altar in 7 minutes. Carry at most 3; delivery channels for 3 seconds inside the sanctuary ring, where wraiths cannot enter. Outside it, wraiths chase you and steal what you carry.</p><button id="startBtn" style="font-size:18px;padding:10px 28px;cursor:pointer">Start</button></div></div>
+<div id="over" style="position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(10,6,3,.72);z-index:5"><div style="text-align:center;padding:24px"><h1 id="overText"></h1><button onclick="location.reload()" style="font-size:18px;padding:10px 28px;cursor:pointer">Play again</button></div></div>
+<script>document.getElementById('startBtn').onclick=()=>{document.getElementById('start').style.display='none';window.__startGame&&window.__startGame();};</script>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+
+const stat=document.getElementById('stat'), err=document.getElementById('err');
+const scene=new THREE.Scene(); scene.background=new THREE.Color(0x1a130c); scene.fog=new THREE.Fog(0x1a130c,45,110);
+const camera=new THREE.PerspectiveCamera(55,innerWidth/innerHeight,.1,200);
+const renderer=new THREE.WebGLRenderer({antialias:true}); renderer.setPixelRatio(Math.min(devicePixelRatio,2)); renderer.setSize(innerWidth,innerHeight); renderer.shadowMap.enabled=true; document.body.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xffe6b8,0x2a1c10,1.1));
+const sun=new THREE.DirectionalLight(0xffd9a0,2.2); sun.position.set(12,20,8); sun.castShadow=true; scene.add(sun);
+const altarLight=new THREE.PointLight(0xffb84d,60,18); altarLight.position.set(0,3.4,0); scene.add(altarLight);
+const ground=new THREE.Mesh(new THREE.CircleGeometry(26,64),new THREE.MeshStandardMaterial({color:0x3a2a18,roughness:1}));
+ground.rotation.x=-Math.PI/2; ground.receiveShadow=true; scene.add(ground);
+const ring=new THREE.Mesh(new THREE.RingGeometry(3.85,4.05,64),new THREE.MeshBasicMaterial({color:0xffd27a,side:THREE.DoubleSide})); ring.rotation.x=-Math.PI/2; ring.position.y=.02; scene.add(ring); // sanctuary boundary
+
+const loader=new GLTFLoader(); // web GLBs are decimated, not Draco-encoded (verified extensionsUsed empty)
+const load=url=>new Promise((res,rej)=>loader.load(url,g=>res(g.scene),undefined,rej));
+// Normalize any Tripo GLB to a target height, feet on y=0, centered on x/z.
+function place(obj,height,x,z,ry=0){
+  const box=new THREE.Box3().setFromObject(obj), size=new THREE.Vector3(), c=new THREE.Vector3();
+  box.getSize(size); box.getCenter(c);
+  const s=height/Math.max(size.y,.001); obj.scale.setScalar(s);
+  obj.position.set(-c.x*s,-box.min.y*s,-c.z*s); obj.rotation.y=ry;
+  const wrap=new THREE.Group(); wrap.add(obj); wrap.position.set(x,0,z); scene.add(wrap); return wrap;
+}
+
+const player=new THREE.Group(); const cloak=new THREE.Mesh(new THREE.ConeGeometry(.55,1.5,16),new THREE.MeshStandardMaterial({color:0x1f4d4a,roughness:.8})); cloak.position.y=.75; cloak.castShadow=true; player.add(cloak);
+const lantern=new THREE.Mesh(new THREE.SphereGeometry(.16,12,12),new THREE.MeshStandardMaterial({color:0xffd27a,emissive:0xffa62b,emissiveIntensity:2.4})); lantern.position.set(.55,1.0,.25); player.add(lantern);
+const lamp=new THREE.PointLight(0xffb84d,14,9); lamp.position.copy(lantern.position); player.add(lamp);
+player.position.set(0,0,10); scene.add(player);
+const TOTAL=36; let relics=[],wraiths=[],carried=0,score=0,delivered=0,time=420,hitCd=0,started=false,ready=false,elapsed=0,channelT=0;
+const keys={}; addEventListener('keydown',e=>{if(e.key.startsWith('Arrow')||e.key===' ')e.preventDefault();keys[e.key.toLowerCase()]=true;});
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+addEventListener('blur',()=>{for(const k in keys)keys[k]=false;});
+
+try{
+  const [amulet,altar,wraith,bar]=await Promise.all([
+    load('assets/relic-amulet-web.glb'),load('assets/altar-web.glb'),
+    load('assets/wraith-web.glb'),load('assets/tavern-bar-web.glb')]);
+  place(altar,2.6,0,0);                       // deliver point, center
+  place(bar,3.2,0,-19);                     // tavern scenery, back wall
+  amulet.traverse(o=>{if(o.isMesh){o.material=o.material.clone();o.material.emissive=new THREE.Color(0xcc8800);o.material.emissiveIntensity=.55;o.castShadow=true;}});
+  for(let i=0;i<TOTAL;i++){                  // 36 relics, rings 9/15/21: bot-verified typical run in official 3-5 min aim
+    const a=i/TOTAL*Math.PI*2, r=9+(i%3)*6;
+    const w=place(amulet.clone(true),.9,Math.cos(a)*r,Math.sin(a)*r,a);
+    w.children[0].position.y+=.7; const halo=new THREE.Mesh(new THREE.TorusGeometry(.55,.045,8,28),new THREE.MeshStandardMaterial({color:0xffd27a,emissive:0xffa62b,emissiveIntensity:1.8})); halo.rotation.x=Math.PI/2; halo.position.y=.75; w.add(halo); relics.push({w,state:0,x:Math.cos(a)*r,z:Math.sin(a)*r});
+  }
+  for(let i=0;i<4;i++){
+    const a=i/4*Math.PI*2+.6, x=Math.cos(a)*18, z=Math.sin(a)*18;
+    wraiths.push({w:place(wraith.clone(true),2.0,x,z),x,z});
+  }
+  ready=true; document.getElementById('start').style.display='flex'; stat.textContent=`Score 0 · Carried 0/3 · Delivered 0/${TOTAL} · Time 420s`;
+}catch(e){ err.textContent='Asset load failed: '+e.message; }
+
+window.__startGame=()=>{if(ready)started=true;};
+const clock=new THREE.Clock(); let acc=0;
+function tick(){
+  requestAnimationFrame(tick);
+  const dt=Math.min(clock.getDelta(),.05);
+  if(started&&time>0&&delivered<TOTAL){
+    elapsed+=dt;
+    acc+=dt; if(acc>=1){acc-=1;time--;}
+    let mx=(keys.d||keys.arrowright?1:0)-(keys.a||keys.arrowleft?1:0);
+    let mz=(keys.s||keys.arrowdown?1:0)-(keys.w||keys.arrowup?1:0);
+    const ml=Math.hypot(mx,mz)||1, sp=(keys.shift?7.5:5)*dt;
+    player.position.x+=mx/ml*sp; player.position.z+=mz/ml*sp;
+    for(const [cx,cz,cr] of [[0,0,1.6],[0,-19,3.0]]){ // altar / bar solid
+      const dx=player.position.x-cx,dz=player.position.z-cz,dd=Math.hypot(dx,dz);
+      if(dd<cr&&dd>0){player.position.x=cx+dx/dd*cr;player.position.z=cz+dz/dd*cr;}}
+    const d=Math.hypot(player.position.x,player.position.z);
+    if(d>24){player.position.x*=24/d;player.position.z*=24/d;}
+    for(const r of relics){
+      if(r.state!==0)continue; r.w.rotation.y+=dt*1.6;
+      if(carried<3&&Math.hypot(player.position.x-r.x,player.position.z-r.z)<1.1){
+        r.state=1;r.w.visible=false;carried++;score+=50;}
+    }
+    if(carried>0&&Math.hypot(player.position.x,player.position.z)<2.4){
+      channelT+=dt; // 3s altar channel inside sanctuary (wraiths kept out, below)
+      if(channelT>=3){for(const r of relics)if(r.state===1)r.state=2;
+        delivered+=carried;score+=carried*100;carried=0;channelT=0;}
+    } else channelT=0; // +50 pickup +100 deliver = 150/relic, matches 2D
+    if(hitCd>0)hitCd-=dt;
+    for(const w of wraiths){
+      const dx=player.position.x-w.x,dz=player.position.z-w.z,dd=Math.hypot(dx,dz)||1;
+      const ws=Math.min(3.4+elapsed/200,4.6); // chase speed ramps, capped below player walk speed
+      w.x+=dx/dd*ws*dt; w.z+=dz/dd*ws*dt;
+      const wd=Math.hypot(w.x,w.z); if(wd>23.5){w.x*=23.5/wd;w.z*=23.5/wd;} if(wd<4&&wd>0){w.x*=4/wd;w.z*=4/wd;} // altar sanctuary
+      w.w.position.x=w.x; w.w.position.z=w.z; w.w.position.y=Math.sin(elapsed*2.4+w.x)*.14;
+      w.w.rotation.y=Math.atan2(player.position.x-w.x,player.position.z-w.z);
+      if(hitCd<=0&&Math.hypot(player.position.x-w.x,player.position.z-w.z)<1.0){
+        score=Math.max(0,score-100); hitCd=2;
+        const flee=()=>{w.x+=dx/dd*-6; w.z+=dz/dd*-6; const fd=Math.hypot(w.x,w.z); if(fd>22.5){w.x*=22.5/fd;w.z*=22.5/fd;}}; // clamp: stolen relic must stay reachable
+        if(carried>0){ // wraith steals one carried relic: it reappears where the wraith flees
+          const r=relics.find(r=>r.state===1); carried--;
+          flee();
+          if(r){r.state=0;r.x=w.x;r.z=w.z;r.w.position.set(w.x,0,w.z);r.w.visible=true;}
+        } else flee();
+        document.body.style.background='#5a1410'; setTimeout(()=>document.body.style.background='',140);
+      }
+    }
+    stat.textContent=`Score ${score} · Carried ${carried}/3 · Delivered ${delivered}/${TOTAL} · Time ${time}s${channelT>0?` · Channeling ${Math.round(channelT/3*100)}%`:''}`;
+    if(delivered>=TOTAL||time<=0){started=false;const o=document.getElementById('over');o.style.display='flex';document.getElementById('overText').textContent=delivered>=TOTAL?`All ${TOTAL} relics delivered in ${Math.round(elapsed)}s — you win! Score ${score}`:`Time up — delivered ${delivered}/${TOTAL}. Score ${score}`;}
+  }
+  camera.position.set(player.position.x*.55,24,player.position.z*.55+22);
+  camera.lookAt(player.position.x*.7,0,player.position.z*.7);
+  renderer.render(scene,camera);
+}
+tick();
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
+</script>
+<p style="position:fixed;bottom:8px;left:12px;font-size:12px;opacity:.75">All 3D assets generated with Tripo (relic amulet, altar, wraith, tavern bar) — Tripothon S1.5 proof-of-use.</p>
+</body></html>
