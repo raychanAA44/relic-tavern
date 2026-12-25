@@ -1,0 +1,23 @@
+<!doctype html><meta charset="utf-8"><title>Relic Tavern — Tripothon prototype</title>
+<body style="background:#14100c;color:#f3e5c3;font-family:system-ui;text-align:center">
+<h1>Relic Tavern</h1><p>Collect relics (max 3), deliver to the altar, dodge wraiths. WASD / arrows. 3 minutes.</p>
+<canvas id="c" width="640" height="480" style="background:#241a10;border:1px solid #8a6d3b"></canvas>
+<p id="hud"></p><script src="game.js"></script>
+<script>
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');const relicImg=new Image();relicImg.src='assets/relic-amulet-web-preview.png';let p={x:320,y:240},keys={},carried=0,score=0,time=180,delivered=0,hitCd=0;
+let relics=Array.from({length:12},()=>({x:40+Math.random()*560,y:40+Math.random()*400,taken:false}));
+let wraiths=Array.from({length:4},()=>({x:Math.random()*640,y:Math.random()*480}));
+addEventListener('keydown',e=>keys[e.key.toLowerCase()]=1);addEventListener('keyup',e=>keys[e.key.toLowerCase()]=0);
+setInterval(()=>{if(time>0)time--},1000);
+(function loop(){requestAnimationFrame(loop);ctx.clearRect(0,0,640,480);
+ if(time>0&&delivered<12){p.x+=((keys.d||keys.arrowright)?3:0)-((keys.a||keys.arrowleft)?3:0);p.y+=((keys.s||keys.arrowdown)?3:0)-((keys.w||keys.arrowup)?3:0);p.x=Math.max(11,Math.min(629,p.x));p.y=Math.max(11,Math.min(469,p.y));}
+ ctx.fillStyle='#ffd97a';ctx.beginPath();ctx.arc(320,240,22,0,7);ctx.fill();
+ relics.forEach(r=>{if(r.taken)return;if(relicImg.complete&&relicImg.naturalWidth)ctx.drawImage(relicImg,r.x-14,r.y-14,28,28);else{ctx.fillStyle='#7ae0ff';ctx.fillRect(r.x-6,r.y-6,12,12)}
+  if(Math.hypot(r.x-p.x,r.y-p.y)<18&&carried<3){r.taken=true;carried++;score+=50}});
+ if(Math.hypot(p.x-320,p.y-240)<30&&carried){score+=carried*150;delivered+=carried;carried=0}
+ if(hitCd>0)hitCd--;wraiths.forEach(w=>{w.x+=(p.x-w.x)*0.008;w.y+=(p.y-w.y)*0.008;ctx.fillStyle='#c77dff';ctx.beginPath();ctx.arc(w.x,w.y,12,0,7);ctx.fill();
+  if(Math.hypot(w.x-p.x,w.y-p.y)<20&&hitCd===0){score=Math.max(0,score-100);hitCd=60;w.x=Math.random()*640;w.y=0}});
+ ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(p.x,p.y,11,0,7);ctx.fill();
+ document.getElementById('hud').textContent=`Score ${score} · Carried ${carried}/3 · Delivered ${delivered}/12 · Time ${time}s`+(delivered>=12?' · All relics delivered — you win! Refresh to replay':time<=0?' · Done — refresh to replay':'');
+})();
+</script><p>Relic asset: Tripo-generated amulet (assets/relic-amulet-web.glb, 1.5MB Draco, decimated from 64.6MB) — Tripothon S1.5 proof-of-use.</p></body>
